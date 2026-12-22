@@ -156,6 +156,20 @@
   .screen-video{position:absolute; inset:0; width:100%; height:100%; object-fit:contain; background:#000;}
   .tools{display:flex; gap:8px; flex-wrap:wrap; align-items:center;}
   .hint{font-size:12px; color:var(--text-muted); margin-top:4px;}
+  .stage{background:radial-gradient(ellipse at top,#3a1420,#12070b 70%); color:#f2f3f5;}
+  .video-wrap{border:8px solid #8e1b2c; border-top-width:16px; box-shadow:0 0 34px rgba(255,220,150,.28);}
+  .hall{background:#1b0a10; border-radius:var(--radius); padding:12px 6px; display:flex; flex-direction:column; gap:7px;}
+  .row{display:grid; grid-template-columns:repeat(6,1fr) .5fr repeat(7,1fr); gap:3px; max-width:620px; width:100%; margin:0 auto;}
+  .row .seat:nth-child(7){grid-column:8;}
+  .seat{position:relative; height:36px; padding:0; border:0; border-radius:9px 9px 4px 4px; background:linear-gradient(#b3263a,#6d1222); cursor:pointer; font-size:19px; line-height:1;}
+  .seat .who{display:block; transform:translateY(-6px);}
+  .seat.real .who{width:24px; height:24px; margin:0 auto; border-radius:50%; font:700 12px/24px sans-serif; color:#fff; border:2px solid #fff; box-sizing:content-box;}
+  .seat.me{outline:2px solid #ffd54a; outline-offset:1px;}
+  .seat .pop{position:absolute; left:0; right:0; top:-14px; font-size:18px; pointer-events:none;}
+  .seat.jump .who{animation:jump .6s ease 2;}
+  @keyframes jump{50%{transform:translateY(-14px);}}
+  .hall-note{text-align:center; font-size:12px; color:#c9a3aa;}
+  @media (prefers-reduced-motion:reduce){ .seat.jump .who{animation:none;} }
 </style>
 </head>
 <body>
@@ -195,6 +209,9 @@
       <input type="range" id="seekBar" min="0" max="100" value="0">
       <span class="time-label" id="durTime">--:--</span>
     </div>
+
+    <div class="hall" id="hall" aria-label="Rạp 52 ghế"></div>
+    <div class="hall-note">Chạm vào ghế trống để đổi chỗ</div>
 
     <div class="reactions" id="reactions">
       <button data-e="👍">👍</button>
@@ -412,9 +429,71 @@ const claude = { use: async function(kind){
     room.onConnection(c => connDot.classList.toggle("on", !!c));
 
     // ---- presence / viewer list ----
-    room.presence({ name: myName, color: myColor, host: isHost });
+    const me = { name: myName, color: myColor, host: isHost, seat: null };
+    room.presence(me);
+
+    // ---- rạp 52 ghế ----
+    const hall = document.getElementById("hall");
+    const faces = ["🧑","👩","👨","👧","👦","🧓","🐱","🐶","🐼","🦊","🐸","🐰"];
+    const seats = [], extras = new Map();
+    for(let r = 0; r < 4; r++){
+      const row = document.createElement("div");
+      row.className = "row";
+      for(let c = 0; c < 13; c++){
+        const i = seats.length;
+        const b = document.createElement("button");
+        b.className = "seat";
+        b.title = "Ghế " + "ABCD"[r] + (c + 1);
+        b.addEventListener("click", () => {
+          if(b.classList.contains("real")) return;
+          me.seat = i; room.presence(me);
+        });
+        row.appendChild(b); seats.push(b);
+      }
+      hall.appendChild(row);
+    }
+    // khán giả phụ, giống nhau trên mọi máy
+    for(let k = 0; k < 30; k++) extras.set((k * 7 + 3) % 52, faces[k % faces.length]);
+
+    function seatPeople(peers){
+      const taken = new Map();
+      // người đã chọn ghế được ưu tiên, còn lại ngồi vào chỗ trống từ giữa rạp
+      const sorted = peers.slice().sort((a,b) => a.id < b.id ? -1 : 1);
+      const rest = [];
+      sorted.forEach(p => {
+        const n = p.presence && p.presence.seat;
+        if(Number.isInteger(n) && n >= 0 && n < 52 && !taken.has(n)) taken.set(n, p);
+        else rest.push(p);
+      });
+      const order = [...Array(52).keys()].sort((a,b) => Math.abs(a%13-6) - Math.abs(b%13-6) || a - b);
+      rest.forEach(p => { const n = order.find(i => !taken.has(i)); if(n !== undefined) taken.set(n, p); });
+      seats.forEach((b, i) => {
+        const p = taken.get(i);
+        b.className = "seat" + (p ? " real" + (p.isMe ? " me" : "") : "");
+        b.dataset.id = p ? p.id : "";
+        b.textContent = "";
+        if(!p && !extras.has(i)) return;
+        const who = document.createElement("span");
+        who.className = "who";
+        if(p){
+          const d = p.presence || {};
+          who.textContent = String(d.name || "?").slice(0,1).toUpperCase();
+          who.style.background = d.color || "#888";
+          who.title = d.name || "";
+        } else who.textContent = extras.get(i);
+        b.appendChild(who);
+      });
+    }
+    function cheer(b, emoji){
+      b.classList.remove("jump"); void b.offsetWidth; b.classList.add("jump");
+      const pop = document.createElement("span");
+      pop.className = "pop"; pop.textContent = emoji;
+      b.appendChild(pop);
+      setTimeout(() => { pop.remove(); b.classList.remove("jump"); }, 1500);
+    }
     room.onPeers(change => {
       const peers = change.peers;
+      seatPeople(peers);
       viewerCount.textContent = peers.length + (peers.length === 1 ? " người đang xem" : " người đang xem");
       avatarsEl.innerHTML = "";
       peers.slice(0, 10).forEach(p => {
@@ -492,14 +571,22 @@ const claude = { use: async function(kind){
     }
     room.on("reaction", msg => {
       const d = msg.data || {};
-      if(typeof d.emoji === "string") spawnFloatEmoji(d.emoji.slice(0,8));
+      if(typeof d.emoji !== "string") return;
+      const emoji = d.emoji.slice(0,8);
+      spawnFloatEmoji(emoji);
+      const sender = seats.find(b => d.id && b.dataset.id === d.id);
+      if(sender) cheer(sender, emoji);
+      // vài khán giả phụ hưởng ứng theo
+      const others = seats.filter((b,i) => extras.has(i) && !b.classList.contains("real"));
+      for(let k = 0; k < 4 && others.length; k++)
+        cheer(others.splice(Math.floor(Math.random()*others.length), 1)[0], emoji);
     });
     reactionsEl.addEventListener("click", async e => {
       const btn = e.target.closest("button[data-e]");
       if(!btn) return;
       const emoji = btn.dataset.e;
       try{
-        await room.emit("reaction", { emoji, name: myName });
+        await room.emit("reaction", { emoji, name: myName, id: room.id });
       }catch(err){ /* silently ignore permission errors for reactions */ }
     });
 
